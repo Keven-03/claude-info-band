@@ -46,6 +46,7 @@ declare module 'claude-code' {
       tokens: Tokens
       clock: Clock
       usd: number | null
+      isPriceUnknown: boolean
       limits: Limit[]
       model: string
       mode: Mode

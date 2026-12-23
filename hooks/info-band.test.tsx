@@ -108,3 +108,67 @@ test('no update row when already on the latest version', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /Update available/ })).toBeUndefined()
   await ui.unmount()
 })
+
+const STEP = { turnId: 't', index: 0, model: 'claude-opus-5-6', messageCount: 1 }
+
+/** 跑一步模型请求，让 Token 总量变成 total（全部算作缓存读取） */
+async function drawWithTokens($: any, on: any, total: number, cost?: { usd: number; hasUnknownPrice?: true }) {
+  on('clock.now', () => ({ value: FIXED_NOW }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: FIXED_NOW, context: {}, rateLimits: [], cost } }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
+  on('clock.every', () => ({ value: {} }))
+  on('fs.read', () => ({ value: '{}' }))
+  on('http.fetch', () => ({ value: { status: 404, ok: false, headers: {}, text: '' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('turn.step', async function* () {
+    return {
+      turnId: 't', index: 0, answer: '', toolUses: [], stopReason: 'end_turn',
+      usage: {
+        model: 'claude-opus-5-6', input_tokens: 0, output_tokens: 0,
+        cache_read_input_tokens: total, cache_creation_input_tokens: 0,
+      },
+    }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for await (const _ of $.turn.step(STEP)) { /* 读完这一步 */ }
+  return $.ui.mount({ ...BAND, surface: 'desktop' } as never)
+}
+
+for (const [total, shown] of [
+  [5_024_450_000, '5.02B'],
+  [999_999_999, '1.00B'],
+  [999_990_000, '999.99M'],
+  [999_999, '1.00M'],
+  [999_499, '999K'],
+] as const) {
+  test(`${total} tokens read as ${shown}`, async ($, on) => {
+    const ui = await drawWithTokens($, on, total)
+    expect(await ui.find({ type: 'Text', text: new RegExp(`^${shown.replace('.', '\\.')}$`) })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test('the cost is marked as an estimate', async ($, on) => {
+  const ui = await drawWithTokens($, on, 1000, { usd: 27.98 })
+  expect(await ui.find({ type: 'Text', text: /^≈\$27\.98$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /price pending/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a model without a known price is pointed out', async ($, on) => {
+  const ui = await drawWithTokens($, on, 1000, { usd: 27.98, hasUnknownPrice: true })
+  expect(await ui.find({ type: 'Text', text: /price pending/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('showInTerminal off: nothing in the terminal, still on the desktop', { options: { showInTerminal: false } }, async ($, on) => {
+  stubSession(on, FIXED_NOW)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const term = await $.ui.mount({ ...BAND, surface: 'terminal' } as never)
+  expect(await term.find({ type: 'Text', text: /SGT/ })).toBeUndefined()
+  await term.unmount()
+  const desk = await $.ui.mount({ ...BAND, surface: 'desktop' } as never)
+  expect(await desk.find({ type: 'Text', text: /SGT/ })).toBeDefined()
+  await desk.unmount()
+})

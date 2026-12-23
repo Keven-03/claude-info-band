@@ -24,6 +24,8 @@ const clock = atom({ plugin: 'info-band', key: 'clock' } as const, {
   now: 0,
 } as Clock)
 const usd = atom({ plugin: 'info-band', key: 'usd' } as const, null as number | null)
+/** Claude Code 不认识某个模型的价格、改按别的模型估算时为 true */
+const isPriceUnknown = atom({ plugin: 'info-band', key: 'isPriceUnknown' } as const, false)
 const limits = atom({ plugin: 'info-band', key: 'limits' } as const, [] as Limit[])
 const model = atom({ plugin: 'info-band', key: 'model' } as const, '')
 const mode = atom({ plugin: 'info-band', key: 'mode' } as const, 'compact' as Mode)
@@ -77,6 +79,7 @@ const T = {
     turns: (n: number) => `${n} 轮`,
     tools: (n: number) => `${n} 次工具`,
     timezone: '时区',
+    priceUnknown: '（价格待更新）',
     upToDate: (v: string) => `v${v} · 已是最新版`,
     newVersion: '有新版本',
     current: '当前',
@@ -106,6 +109,7 @@ const T = {
     turns: (n: number) => `${n} turn${n === 1 ? '' : 's'}`,
     tools: (n: number) => `${n} tool call${n === 1 ? '' : 's'}`,
     timezone: 'Time zone',
+    priceUnknown: '(price pending)',
     upToDate: (v: string) => `v${v} · up to date`,
     newVersion: 'Update available',
     current: 'current',
@@ -244,8 +248,10 @@ function fmtLeft(iso: string | undefined, now: number, lang: Lang): string {
   return T[lang].left(Math.floor(s / 86400), Math.floor((s % 86400) / 3600), Math.floor((s % 3600) / 60))
 }
 
+/** 1234 → 1.2K，5024450000 → 5.02B。门槛按四舍五入后的值取，避免出现 1000K、1000.00M */
 function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 999_995_000) return `${(n / 1_000_000_000).toFixed(2)}B`
+  if (n >= 999_500) return `${(n / 1_000_000).toFixed(2)}M`
   if (n >= 10_000) return `${Math.round(n / 1000)}K`
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`
   return String(n)
@@ -285,6 +291,7 @@ async function refreshSession($: EngineInterface) {
   try {
     const u = await $.session.usage()
     await update($, usd, () => (u.cost ? u.cost.usd : null))
+    await update($, isPriceUnknown, () => u.cost?.hasUnknownPrice === true)
     await update($, limits, () =>
       u.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt })),
     )
@@ -422,12 +429,16 @@ async function runUpdate($: EngineInterface) {
 // 钩子
 // =====================================================================
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  // 插件设置 showInTerminal：关掉后，终端里启动的 Claude Code 不显示信息条
+  const showInTerminal = options.showInTerminal !== false
   let turnTools = 0
   let sessionStartedAt: number | null = null
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
+    // 终端里不显示时，计时和更新检查也不用跑
+    if (e.surface === 'terminal' && !showInTerminal) return r
     try {
       sessionStartedAt = (await $.session.usage()).startedAt
     } catch {
@@ -504,7 +515,7 @@ export const register: Register = on => {
   // ---------- 输入框上方的信息条 ----------
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
+    if (e.props.hasSurvey || (e.surface === 'terminal' && !showInTerminal)) return next(e)
 
     const { Box, Button, Text, Select } = $.ui.resolve(e)
     const m = await read($, mode)
@@ -524,6 +535,7 @@ export const register: Register = on => {
     const t = await read($, tokens)
     const c = await read($, clock)
     const cost = await read($, usd)
+    const priceUnknown = await read($, isPriceUnknown)
     const lims = await read($, limits)
     const modelName = await read($, model)
     const up = await read($, updateInfo)
@@ -666,7 +678,8 @@ export const register: Register = on => {
         {cost !== null ? (
           <Text>
             {sep()}
-            <Text color={C.amber} tabular>${cost.toFixed(2)}</Text>
+            <Text color={C.amber} tabular>≈${cost.toFixed(2)}</Text>
+            {priceUnknown && <Text color={C.dim} size="caption"> {L.priceUnknown}</Text>}
           </Text>
         ) : (
           <Text> </Text>
@@ -751,7 +764,7 @@ export const register: Register = on => {
   // ---------- 终端：输入框下方提示行末尾追加缓存命中率 ----------
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
-    if (e.surface !== 'terminal') return next(e)
+    if (e.surface !== 'terminal' || !showInTerminal) return next(e)
     const p = await read($, prefs)
     const t = await read($, tokens)
     const promptTotal = t.input + t.cacheRead + t.cacheWrite

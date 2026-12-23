@@ -1,7 +1,15 @@
 {
   "name": "info-band",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Info band above the Claude Code prompt: clock with selectable time zone, usage limits, session stats and cache hit rate, in English or Chinese, with update check. 输入框上方的信息条：可选时区的时钟、额度、会话统计、缓存命中率，中英切换，支持更新提醒。",
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "showInTerminal": {
+      "type": "boolean",
+      "title": "Show in terminal / 在终端显示",
+      "description": "Show the info band in terminal sessions too. Turn off to keep it in the desktop app only. 关闭后只在桌面应用里显示。",
+      "default": true
+    }
+  }
 }
